@@ -12,6 +12,11 @@ const google = {
         return this;
       },
       _callApi: function(action, payload = null, getMethod = false) {
+        const onSuccess = this._onSuccess;
+        const onFailure = this._onFailure;
+        this._onSuccess = null;
+        this._onFailure = null;
+
         let url = CONFIG.API_URL;
         const adminToken = (typeof state !== 'undefined' && state && state.adminToken) ? state.adminToken : undefined;
 
@@ -49,7 +54,7 @@ const google = {
           })
           .then(result => {
             if (result.status === 'success') {
-              if (this._onSuccess) this._onSuccess(result.data);
+              if (onSuccess) onSuccess(result.data);
             } else {
               if (result.code === 'UNAUTHORIZED' || result.code === 'SESSION_EXPIRED' || result.code === 'SESSION_REVOKED') {
                 if (typeof state !== 'undefined' && state) {
@@ -70,11 +75,11 @@ const google = {
                   });
                 }
               }
-              if (this._onFailure) this._onFailure(new Error(result.message || 'การดำเนินการล้มเหลว'));
+              if (onFailure) onFailure(new Error(result.message || 'การดำเนินการล้มเหลว'));
             }
           })
           .catch(err => {
-            if (this._onFailure) this._onFailure(err);
+            if (onFailure) onFailure(err);
             // Visible Debug Logging Fallback
             const errDiv = document.createElement('div');
             errDiv.style.position = 'fixed';
@@ -356,8 +361,8 @@ function saveFieldVisibility(vis) {
     state.allStudents = response.students || [];
     state.appConfig = response.config || {};
 
-    // Save to browser cache with envelope and timestamp for future instant loads
-    if (!fromCache) {
+    // Save public sanitized response only to browser cache (never cache Admin privileged payload / spreadsheetId)
+    if (!fromCache && !state.adminToken) {
       try {
         if (typeof localStorage !== 'undefined') {
           const envelope = {
@@ -402,6 +407,11 @@ function saveFieldVisibility(vis) {
     // Apply filters and render
     applyFilters();
     renderDashboard();
+
+    // If Admin panel is currently open and authenticated, refresh Admin settings with latest spreadsheetId & tabs
+    if (!fromCache && state.adminToken && !$('#adminSection').hasClass('hidden')) {
+      initAdminSettingsPanel();
+    }
     
     // If this was a background sync completion
     if (!fromCache && isDataLoadedFromCache) {
@@ -539,6 +549,9 @@ function saveFieldVisibility(vis) {
         if (state.adminToken) {
           switchSection($this, targetSection);
           initAdminSettingsPanel();
+          if (!state.appConfig || !state.appConfig.spreadsheetId) {
+            loadData();
+          }
           return;
         }
         Swal.fire({
@@ -631,6 +644,8 @@ function saveFieldVisibility(vis) {
           if (result.isConfirmed) {
             switchSection($this, targetSection);
             initAdminSettingsPanel();
+            // Reload full Admin data & config (including spreadsheetId) immediately with adminToken
+            loadData();
           }
         });
       } else {
@@ -991,7 +1006,14 @@ function saveFieldVisibility(vis) {
   function fetchAdminSheetTabs(isAuto = false) {
     const url = $('#adminSpreadsheetUrl').val();
     if (!url) {
-      if (!isAuto) Swal.fire('คำเตือน', 'กรุณากรอกลิงก์ Google Sheet', 'warning');
+      if (!isAuto) {
+        if (state.adminToken) {
+          showLoading(true);
+          loadData();
+        } else {
+          Swal.fire('คำเตือน', 'ไม่พบลิงก์ Google Sheet กรุณาเข้าสู่ระบบผู้ดูแลใหม่อีกครั้ง', 'warning');
+        }
+      }
       return;
     }
     
@@ -1012,6 +1034,7 @@ function saveFieldVisibility(vis) {
           if (currentSelectedSheet) {
             select.val(currentSelectedSheet);
           }
+          select.trigger('change.select2');
           if (!isAuto) {
             Swal.fire('สำเร็จ', 'ดึงข้อมูลแผ่นงานเรียบร้อยแล้ว กรุณาเลือกแผ่นงานที่ต้องการด้านล่าง', 'success');
           }
@@ -1047,12 +1070,18 @@ function saveFieldVisibility(vis) {
 
     // Set settings values
     if (state.appConfig) {
-      $('#adminSpreadsheetUrl').val(state.appConfig.spreadsheetId ? 'https://docs.google.com/spreadsheets/d/' + state.appConfig.spreadsheetId : '');
+      const hasSpreadsheetId = Boolean(state.appConfig.spreadsheetId);
+      $('#adminSpreadsheetUrl')
+        .val(hasSpreadsheetId ? 'https://docs.google.com/spreadsheets/d/' + state.appConfig.spreadsheetId : '')
+        .attr('placeholder', !hasSpreadsheetId && state.adminToken ? 'กำลังโหลดลิงก์ฐานข้อมูล Google Sheet...' : 'https://docs.google.com/spreadsheets/d/...');
       
       const tabSelect = $('#adminSheetTabSelect').empty();
       tabSelect.append(`<option value="${state.appConfig.sheetName}">${state.appConfig.sheetName}</option>`);
+      tabSelect.trigger('change.select2');
       // Auto-fetch all sheet tabs in the background upon opening admin panel
-      fetchAdminSheetTabs(true);
+      if (hasSpreadsheetId) {
+        fetchAdminSheetTabs(true);
+      }
       
       if (state.appConfig.rawReportDate) {
         const parts = state.appConfig.rawReportDate.split('/');
