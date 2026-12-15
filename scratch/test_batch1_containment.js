@@ -26,10 +26,10 @@ async function testBatch1() {
   assert.ok(Array.isArray(publicResult.data.students), 'Students must be array');
   assert.ok(publicResult.data.students.length >= 240, 'Must return active student list');
 
-  // Verify Zero-PII and Allowlist
+  // Verify Zero-PII and Allowlist (home address explicitly enabled by Product Owner)
   const sample = publicResult.data.students[0];
   assert.strictEqual('citizenId' in sample, false, 'citizenId must NOT exist in public output');
-  assert.strictEqual('address' in sample, false, 'address must NOT exist in public output');
+  assert.strictEqual('address' in sample, true, 'address must exist in public output per owner directive');
   assert.strictEqual('phone' in sample, false, 'phone must NOT exist in public output');
   assert.strictEqual('spreadsheetId' in (publicResult.data.config || {}), false, 'spreadsheetId must NOT exist in public config');
   assert.ok(sample.age && sample.age.includes('ปี'), 'Age must be populated for dashboard charts');

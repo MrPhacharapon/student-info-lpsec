@@ -4220,7 +4220,7 @@ function saveFieldVisibility(vis) {
           <div class="p-3 bg-emerald-50 text-emerald-950 rounded-xl text-xs border border-emerald-200 space-y-1">
             <div>✅ <strong>Zero-PII:</strong> ตัดเลขบัตรประชาชน 13 หลักออกอัตโนมัติ (ไม่เก็บขึ้นคลาวด์)</div>
             <div>✅ <strong>แยกไฟล์ครู 100%:</strong> ไม่แก้ไขไฟล์ Google Sheet หลักของครู</div>
-            <div>🔒 <strong>PDPA:</strong> ที่อยู่ตามทะเบียนบ้านจะแสดงให้เห็นเฉพาะตอนล็อกอิน Admin เท่านั้น (คนทั่วไปไม่เห็น)</div>
+            <div>🏠 <strong>การแสดงผลที่อยู่:</strong> แสดงที่อยู่ตามทะเบียนบ้านในการ์ดรายละเอียดนักเรียนบนหน้าเว็บ (ผู้ดูแลสามารถเปิด/ปิดหัวข้อได้ที่ Field Visibility)</div>
           </div>
         </div>
       `,

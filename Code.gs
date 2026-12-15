@@ -1632,9 +1632,9 @@ function getStudentDataAndConfig(isAdmin) {
       if (matched.fullName) out.setFullName = matched.fullName;
       if (matched.age) out.setAge = matched.age;
       if (matched.disabilityTypeSet) out.setDisabilityType = matched.disabilityTypeSet;
+      if (matched.address) out.address = matched.address;
       if (adminAuthorized) {
         if (matched.dob) out.setDob = matched.dob;
-        if (matched.address) out.address = matched.address;
       }
     }
     return out;
