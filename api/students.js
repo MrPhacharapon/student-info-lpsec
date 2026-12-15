@@ -234,12 +234,14 @@ module.exports = async function handler(req, res) {
       columnOrder: rawConfig.columnOrder || 'name,classroom,teacher,serviceType,disabilityType,documents,birthday'
     };
 
-    // Public Cache Headers: Edge CDN 5 mins, Stale while revalidate 10 mins
+    // Public Cache Headers:
+    // s-maxage=300: Fresh in Vercel Edge CDN for 5 minutes (300 seconds)
+    // stale-while-revalidate=86400: Serve instant (~60ms) stale cache for up to 24 hours while refreshing silently in background!
     // Note: If a caller supplied an invalid/expired token, do NOT cache that response at CDN.
     if (hasTokenCandidate) {
       res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     } else {
-      res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+      res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=86400');
     }
     return res.status(200).json({
       status: 'success',

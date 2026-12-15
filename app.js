@@ -326,8 +326,29 @@ function saveFieldVisibility(vis) {
     }
   }
 
-  // Load raw data from Apps Script backend
+  // Load raw data from Apps Script backend (reuses t=0ms early prefetch promise when available!)
   function loadData() {
+    if (typeof window !== 'undefined' && window.__EARLY_STUDENT_FETCH__) {
+      const earlyPromise = window.__EARLY_STUDENT_FETCH__;
+      window.__EARLY_STUDENT_FETCH__ = null;
+      earlyPromise
+        .then(result => {
+          if (result && result.status === 'success') {
+            onDataLoadSuccess(result.data);
+          } else {
+            onDataLoadFailure(new Error((result && result.message) || 'การโหลดข้อมูลล้มเหลว'));
+          }
+        })
+        .catch(err => {
+          // Fallback to standard API call if early prefetch failed
+          google.script.run
+            .withSuccessHandler(onDataLoadSuccess)
+            .withFailureHandler(onDataLoadFailure)
+            .getStudentDataAndConfig();
+        });
+      return;
+    }
+
     google.script.run
       .withSuccessHandler(onDataLoadSuccess)
       .withFailureHandler(onDataLoadFailure)
@@ -394,24 +415,12 @@ function saveFieldVisibility(vis) {
       });
     }
 
-    // Update Header Date Display
+    // 1. CRITICAL PATH FIRST: Render Dashboard & hide loading spinner IMMEDIATELY!
     updateHeaderDate();
-
-    // Extract Unique values for Dropdowns
-    extractUniqueValues();
-    
-    // Populate Dropdowns
-    populateFilterDropdowns();
-    populateFormDropdowns();
-    
-    // Initialize Select2 Elements
-    initSelect2();
-    
-    // Apply filters and render
-    applyFilters();
     renderDashboard();
+    showLoading(false);
 
-    // Always keep Admin sheet status & student count badge in sync
+    // Update Admin sheet & cloud sync badges (lightweight text updates)
     if (typeof updateAdminSheetStatusSummary === 'function') {
       updateAdminSheetStatusSummary();
     }
@@ -434,7 +443,22 @@ function saveFieldVisibility(vis) {
       }, 2500);
     }
 
-    showLoading(false);
+    // 2. DEFER NON-VISIBLE HEAVY WORK: Dropdowns, Select2, 251-row table + accordion cards, Pivot table
+    // Yield to browser paint first so Dashboard appears instantly without blocking the main thread!
+    const hydrateSecondaryViews = () => {
+      extractUniqueValues();
+      populateFilterDropdowns();
+      populateFormDropdowns();
+      initSelect2();
+      applyFilters();
+    };
+
+    const isSecondaryVisible = !$('#studentsSection').hasClass('hidden') || !$('#pivotSection').hasClass('hidden');
+    if (isSecondaryVisible) {
+      hydrateSecondaryViews();
+    } else {
+      setTimeout(hydrateSecondaryViews, 0);
+    }
   }
 
   function updateHeaderDate() {
