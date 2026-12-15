@@ -116,6 +116,9 @@ const google = {
         }
         this._callApi('saveAppConfig', { sheetName, reportDate, columnOrder });
       },
+      saveSetSnapshot: function(payload) {
+        this._callApi('saveSetSnapshot', payload);
+      },
       createStudent: function(payload) {
         this._callApi('createStudent', payload);
       },
@@ -323,8 +326,29 @@ function saveFieldVisibility(vis) {
     }
   }
 
-  // Load raw data from Apps Script backend
+  // Load raw data from Apps Script backend (reuses t=0ms early prefetch promise when available!)
   function loadData() {
+    if (typeof window !== 'undefined' && window.__EARLY_STUDENT_FETCH__) {
+      const earlyPromise = window.__EARLY_STUDENT_FETCH__;
+      window.__EARLY_STUDENT_FETCH__ = null;
+      earlyPromise
+        .then(result => {
+          if (result && result.status === 'success') {
+            onDataLoadSuccess(result.data);
+          } else {
+            onDataLoadFailure(new Error((result && result.message) || 'การโหลดข้อมูลล้มเหลว'));
+          }
+        })
+        .catch(err => {
+          // Fallback to standard API call if early prefetch failed
+          google.script.run
+            .withSuccessHandler(onDataLoadSuccess)
+            .withFailureHandler(onDataLoadFailure)
+            .getStudentDataAndConfig();
+        });
+      return;
+    }
+
     google.script.run
       .withSuccessHandler(onDataLoadSuccess)
       .withFailureHandler(onDataLoadFailure)
@@ -391,26 +415,17 @@ function saveFieldVisibility(vis) {
       });
     }
 
-    // Update Header Date Display
+    // 1. CRITICAL PATH FIRST: Render Dashboard & hide loading spinner IMMEDIATELY!
     updateHeaderDate();
-
-    // Extract Unique values for Dropdowns
-    extractUniqueValues();
-    
-    // Populate Dropdowns
-    populateFilterDropdowns();
-    populateFormDropdowns();
-    
-    // Initialize Select2 Elements
-    initSelect2();
-    
-    // Apply filters and render
-    applyFilters();
     renderDashboard();
+    showLoading(false);
 
-    // Always keep Admin sheet status & student count badge in sync
+    // Update Admin sheet & cloud sync badges (lightweight text updates)
     if (typeof updateAdminSheetStatusSummary === 'function') {
       updateAdminSheetStatusSummary();
+    }
+    if (typeof updateSetCloudSyncBadge === 'function') {
+      updateSetCloudSyncBadge();
     }
 
     // If Admin panel is currently open and authenticated, refresh Admin settings with latest spreadsheetId & tabs
@@ -428,7 +443,22 @@ function saveFieldVisibility(vis) {
       }, 2500);
     }
 
-    showLoading(false);
+    // 2. DEFER NON-VISIBLE HEAVY WORK: Dropdowns, Select2, 251-row table + accordion cards, Pivot table
+    // Yield to browser paint first so Dashboard appears instantly without blocking the main thread!
+    const hydrateSecondaryViews = () => {
+      extractUniqueValues();
+      populateFilterDropdowns();
+      populateFormDropdowns();
+      initSelect2();
+      applyFilters();
+    };
+
+    const isSecondaryVisible = !$('#studentsSection').hasClass('hidden') || !$('#pivotSection').hasClass('hidden');
+    if (isSecondaryVisible) {
+      hydrateSecondaryViews();
+    } else {
+      setTimeout(hydrateSecondaryViews, 0);
+    }
   }
 
   function updateHeaderDate() {
@@ -1193,6 +1223,9 @@ function saveFieldVisibility(vis) {
 
     // Update Active Sheet Tab & Student Count Summary
     updateAdminSheetStatusSummary();
+    if (typeof updateSetCloudSyncBadge === 'function') {
+      updateSetCloudSyncBadge();
+    }
 
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
@@ -3222,6 +3255,11 @@ function saveFieldVisibility(vis) {
       clearSetImportState();
     });
 
+    // 3.5 Sync SET Preview Records to Isolated Google Sheet (SET_SPREADSHEET_ID)
+    $('#btnSyncSetToCloud').click(function() {
+      syncSetRecordsToCloud();
+    });
+
     // 4. Category Cards & Tab Filtering
     $(document).on('click', '.set-category-card', function() {
       const category = $(this).data('category');
@@ -3429,6 +3467,9 @@ function saveFieldVisibility(vis) {
 
         state.setImport.diffResult = diffResult;
         state.setImport.joinedRecords = joinResult.joined;
+
+        // Enable cloud sync button when joined records are ready
+        $('#btnSyncSetToCloud').prop('disabled', !(joinResult.joined && joinResult.joined.length > 0));
 
         // 4. Update UI Counters
         updateSetPreviewCounters(diffResult.summary);
@@ -3938,6 +3979,7 @@ function saveFieldVisibility(vis) {
     $('#badgeSetGeneral, #badgeSetAddress, #badgeSetLink').attr('class', 'text-[11px] px-2 py-0.5 rounded-md bg-gray-100 text-gray-600 font-medium').text('ยังไม่เลือก');
     $('#fileInfoGeneral, #fileInfoAddress, #fileInfoLink').text('');
     $('#btnRunSetPreview').prop('disabled', true);
+    $('#btnSyncSetToCloud').prop('disabled', true);
     $('#setPreviewResultsContainer').addClass('hidden');
     $('#setValidationAlertBox').addClass('hidden');
 
@@ -4115,6 +4157,112 @@ function saveFieldVisibility(vis) {
     return { address: '-', fromExcel: false };
   }
 
+  // Update Cloud SET Sync Badge from server config
+  function updateSetCloudSyncBadge() {
+    const syncInfo = (state.appConfig && state.appConfig.setSync) ? state.appConfig.setSync : null;
+    const $badge = $('#badgeSetCloudSync');
+    const $text = $('#badgeSetCloudSyncText');
+    if (!$badge.length || !$text.length) return;
+
+    if (syncInfo && syncInfo.configured && syncInfo.count > 0) {
+      const countStr = Number(syncInfo.count).toLocaleString('th-TH');
+      const timeSuffix = syncInfo.updatedAt ? ` • ${syncInfo.updatedAt}` : '';
+      $badge
+        .removeClass('bg-slate-100 text-slate-600 border-slate-200 bg-amber-50 text-amber-800 border-amber-200')
+        .addClass('bg-cyan-50 text-cyan-800 border-cyan-200');
+      $text.text(`ซิงค์บนคลาวด์แล้ว ${countStr} คน${timeSuffix}`);
+    } else if (syncInfo && syncInfo.configured) {
+      $badge
+        .removeClass('bg-slate-100 text-slate-600 border-slate-200 bg-cyan-50 text-cyan-800 border-cyan-200')
+        .addClass('bg-amber-50 text-amber-800 border-amber-200');
+      $text.text('เชื่อมต่อไฟล์ SET แล้ว (รออัปโหลดครั้งแรก)');
+    } else {
+      $badge
+        .removeClass('bg-cyan-50 text-cyan-800 border-cyan-200 bg-amber-50 text-amber-800 border-amber-200')
+        .addClass('bg-slate-100 text-slate-600 border-slate-200');
+      $text.text('ยังไม่ซิงค์ขึ้นเซิร์ฟเวอร์');
+    }
+  }
+
+  // Sync joined SET records to isolated SET Google Sheet (Zero-PII: strips 13-digit Citizen ID)
+  function syncSetRecordsToCloud() {
+    if (!state.adminToken) {
+      Swal.fire('ต้องยืนยันตัวตน', 'กรุณาเข้าสู่ระบบผู้ดูแล (Admin) ก่อนบันทึกข้อมูลขึ้นเซิร์ฟเวอร์', 'warning');
+      return;
+    }
+
+    const joined = (state.setImport && Array.isArray(state.setImport.joinedRecords)) ? state.setImport.joinedRecords : [];
+    if (joined.length === 0) {
+      Swal.fire('ไม่พบข้อมูล', 'กรุณาอัปโหลดไฟล์ Excel และกด "ประมวลผลและเปรียบเทียบข้อมูล (Run Preview)" ก่อน', 'warning');
+      return;
+    }
+
+    // Explicitly strip 13-digit citizenId before sending to server (Zero-PII)
+    const sanitizedRecords = joined.map(r => ({
+      studentId: r.studentId ? String(r.studentId).trim() : '',
+      fullName: r.fullName ? String(r.fullName).trim() : '',
+      normalizedName: r.normalizedName ? String(r.normalizedName).trim() : '',
+      dob: r.dob ? String(r.dob).trim() : '',
+      age: r.age ? String(r.age).trim() : '',
+      gender: r.gender ? String(r.gender).trim() : '',
+      disabilityTypeSet: r.disabilityTypeSet ? String(r.disabilityTypeSet).trim() : '',
+      address: r.address ? String(r.address).trim() : ''
+    }));
+
+    const addrCount = sanitizedRecords.filter(r => r.address && r.address !== '-').length;
+
+    Swal.fire({
+      icon: 'question',
+      title: 'ยืนยันการบันทึกข้อมูล SET ขึ้นเซิร์ฟเวอร์?',
+      html: `
+        <div class="text-left text-sm space-y-2.5 leading-relaxed">
+          <p>ระบบจะบันทึกข้อมูลจำนวน <strong>${sanitizedRecords.length.toLocaleString('th-TH')} รายการ</strong> (มีที่อยู่ ${addrCount.toLocaleString('th-TH')} รายการ) ลงใน <strong>Google Sheet ไฟล์แยก (SET_Data)</strong></p>
+          <div class="p-3 bg-emerald-50 text-emerald-950 rounded-xl text-xs border border-emerald-200 space-y-1">
+            <div>✅ <strong>Zero-PII:</strong> ตัดเลขบัตรประชาชน 13 หลักออกอัตโนมัติ (ไม่เก็บขึ้นคลาวด์)</div>
+            <div>✅ <strong>แยกไฟล์ครู 100%:</strong> ไม่แก้ไขไฟล์ Google Sheet หลักของครู</div>
+            <div>🔒 <strong>PDPA:</strong> ที่อยู่ตามทะเบียนบ้านจะแสดงให้เห็นเฉพาะตอนล็อกอิน Admin เท่านั้น (คนทั่วไปไม่เห็น)</div>
+          </div>
+        </div>
+      `,
+      showCancelButton: true,
+      confirmButtonText: 'ยืนยัน บันทึกขึ้นเซิร์ฟเวอร์',
+      cancelButtonText: 'ยกเลิก',
+      confirmButtonColor: '#0e7490'
+    }).then(result => {
+      if (!result.isConfirmed) return;
+
+      showLoading(true);
+      google.script.run
+        .withSuccessHandler(function(res) {
+          showLoading(false);
+          if (res && res.success) {
+            try {
+              if (typeof localStorage !== 'undefined') {
+                localStorage.removeItem(STUDENT_CACHE_KEY);
+              }
+            } catch (e) {}
+
+            Swal.fire({
+              icon: 'success',
+              title: 'ซิงค์ข้อมูล SET สำเร็จ!',
+              text: res.message || `บันทึกข้อมูล SET ${sanitizedRecords.length} รายการขึ้นเซิร์ฟเวอร์เรียบร้อยแล้ว`,
+              confirmButtonColor: '#2E7D32'
+            }).then(() => {
+              showLoading(true);
+              loadData();
+            });
+          } else {
+            Swal.fire('ข้อผิดพลาด', (res && res.message) ? res.message : 'ไม่สามารถบันทึกข้อมูล SET ได้', 'error');
+          }
+        })
+        .withFailureHandler(function(err) {
+          showLoading(false);
+          Swal.fire('ข้อผิดพลาด', 'ระบบหลังบ้านผิดพลาด: ' + (err ? err.message : 'Unknown error'), 'error');
+        })
+        .saveSetSnapshot({ records: sanitizedRecords });
+    });
+  }
+
   // ========================================================
   // STUDENT EXPANDABLE ACCORDION ROW (ZERO-PII COMPLIANT)
   // ========================================================
@@ -4126,36 +4274,39 @@ function saveFieldVisibility(vis) {
     // Find matched record from Excel SET if available
     const setRec = (typeof findMatchedSetRecord === 'function') ? findMatchedSetRecord(student) : null;
 
-    // 1. Student ID: Prioritize Excel SET, fallback to Google Sheets
-    const rawStudentId = (setRec && setRec.studentId) ? setRec.studentId : student.studentId;
+    // 1. Student ID: Prioritize local Excel SET -> cloud-synced SET -> Google Sheets
+    const rawStudentId = (setRec && setRec.studentId) ? setRec.studentId : (student.setStudentId || student.studentId);
     const studentId = rawStudentId || (student.rowNumber ? '(แถวที่ ' + student.rowNumber + ')' : '-');
 
-    // 2. Student Name: Prioritize Excel SET, fallback to Google Sheets (NORMAL WEIGHT - NO BOLD)
-    const displayName = (setRec && setRec.fullName) ? setRec.fullName : (student.name || '-');
+    // 2. Student Name: Prioritize local Excel SET -> cloud-synced SET -> Google Sheets (NORMAL WEIGHT - NO BOLD)
+    const displayName = (setRec && setRec.fullName) ? setRec.fullName : (student.setFullName || student.name || '-');
 
-    // 3. Age: Prioritize Excel SET, fallback to Google Sheets
+    // 3. Age: Prioritize local Excel SET -> cloud-synced SET -> Google Sheets
     let ageStr = '-';
-    if (setRec && setRec.age) {
-      ageStr = setRec.age.includes('ปี') ? setRec.age : setRec.age + ' ปี';
+    const effectiveSetAge = (setRec && setRec.age) ? setRec.age : (student.setAge || '');
+    if (effectiveSetAge) {
+      ageStr = effectiveSetAge.includes('ปี') ? effectiveSetAge : effectiveSetAge + ' ปี';
     } else {
       const age = calculateAge(student.dateOfBirth, student);
       ageStr = student.age || (age !== null ? age + ' ปี' : 'ไม่ระบุอายุ');
     }
 
-    // 4. Date of Birth: Prioritize Excel SET, fallback to Google Sheets
+    // 4. Date of Birth: Prioritize local Excel SET -> cloud-synced SET (Admin) -> Google Sheets
     let dobText = '-';
     if (setRec && setRec.dob) {
       dobText = toThaiBuddhistDateString(setRec.dob);
+    } else if (student.setDob) {
+      dobText = toThaiBuddhistDateString(student.setDob);
     } else if (student.dateOfBirth) {
       dobText = toThaiBuddhistDateString(student.dateOfBirth);
     }
 
-    // 5. Address from Excel SET
+    // 5. Address from cloud-synced SET (Admin only) or local Excel SET
     const studentAddress = resolveStudentAddress(student);
     const hasAddress = Boolean(studentAddress.address && studentAddress.address !== '-');
 
-    // 6. Disability from SET
-    const disSetText = (setRec && setRec.disabilityTypeSet) ? setRec.disabilityTypeSet : '-';
+    // 6. Disability from local Excel SET or cloud-synced SET
+    const disSetText = (setRec && setRec.disabilityTypeSet) ? setRec.disabilityTypeSet : (student.setDisabilityType || '-');
     const hasDisSet = Boolean(disSetText && disSetText !== '-');
 
     // Service badge
@@ -4438,15 +4589,16 @@ function saveFieldVisibility(vis) {
     let cleanName = (s.name || '').replace(/^(เด็กชาย|เด็กหญิง|นาย|นางสาว|ด\.ช\.|ด\.ญ\.)/, '').trim();
     let initialLetter = cleanName.charAt(0) || (s.name ? s.name.charAt(0) : 'น');
 
-    // Find matched record from Excel SET if available
+    // Find matched record from Excel SET or cloud-synced SET if available
     const setRec = (typeof findMatchedSetRecord === 'function') ? findMatchedSetRecord(s) : null;
-    const displayName = (setRec && setRec.fullName) ? setRec.fullName : (s.name || '-');
-    const rawStudentId = (setRec && setRec.studentId) ? setRec.studentId : s.studentId;
+    const displayName = (setRec && setRec.fullName) ? setRec.fullName : (s.setFullName || s.name || '-');
+    const rawStudentId = (setRec && setRec.studentId) ? setRec.studentId : (s.setStudentId || s.studentId);
     const sid = rawStudentId || (s.rowNumber ? '(แถวที่ ' + s.rowNumber + ')' : '-');
 
     let ageStr = '-';
-    if (setRec && setRec.age) {
-      ageStr = setRec.age.includes('ปี') ? setRec.age : setRec.age + ' ปี';
+    const modalSetAge = (setRec && setRec.age) ? setRec.age : (s.setAge || '');
+    if (modalSetAge) {
+      ageStr = modalSetAge.includes('ปี') ? modalSetAge : modalSetAge + ' ปี';
     } else {
       const age = calculateAge(s.dateOfBirth, s);
       ageStr = s.age || (age !== null ? age + ' ปี' : 'ไม่ระบุอายุ');
@@ -4455,6 +4607,8 @@ function saveFieldVisibility(vis) {
     let dobText = '-';
     if (setRec && setRec.dob) {
       dobText = toThaiBuddhistDateString(setRec.dob);
+    } else if (s.setDob) {
+      dobText = toThaiBuddhistDateString(s.setDob);
     } else if (s.dateOfBirth) {
       dobText = toThaiBuddhistDateString(s.dateOfBirth);
     }

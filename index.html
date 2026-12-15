@@ -29,6 +29,30 @@
 
   <meta charset="UTF-8">
   <title>ระบบสารสนเทศนักเรียน ศูนย์การศึกษาพิเศษ ประจำจังหวัดลำปาง</title>
+
+  <!-- Preconnect to critical CDNs -->
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+  <link rel="preconnect" href="https://code.jquery.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+
+  <!-- Early Parallel Prefetch: Start fetching student data at t=0ms before CDN scripts finish -->
+  <script>
+    (function() {
+      try {
+        var host = (window.location && window.location.hostname) || '';
+        var isWeb = host.endsWith('.vercel.app') || host === 'student-info-lpsec.vercel.app' || host === 'localhost' || host === '127.0.0.1';
+        if (!isWeb) return;
+        var token = (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('ADMIN_SESSION_TOKEN') : null;
+        var url = '/api/students?action=getStudentDataAndConfig' + (token ? ('&token=' + encodeURIComponent(token)) : '');
+        var headers = { 'Content-Type': 'application/json' };
+        if (token) headers['X-Admin-Token'] = token;
+        window.__EARLY_STUDENT_FETCH__ = fetch(url, { method: 'GET', headers: headers }).then(function(res) {
+          if (!res.ok) throw new Error('Network response was not ok');
+          return res.json();
+        });
+      } catch (e) {}
+    })();
+  </script>
   
   <!-- Tailwind CSS Play CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -59,29 +83,29 @@
     }
   </script>
 
-  <!-- jQuery & Select2 CSS/JS -->
-  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+  <!-- jQuery & Select2 CSS/JS (Deferred so HTML parses & API prefetches immediately) -->
+  <script src="https://code.jquery.com/jquery-3.6.0.min.js" defer></script>
   <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
-  <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js" defer></script>
 
   <!-- Chart.js -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
   <!-- Chart.js Datalabels Plugin -->
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0" defer></script>
 
-  <!-- SweetAlert2 -->
-  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <!-- SweetAlert2 (Only needed for interactive dialogs) -->
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11" defer></script>
 
   <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/lucide@latest" defer></script>
 
-  <!-- SheetJS for Client-Side Excel (.xls, .xlsx) Reading (Secure Official Release) -->
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <!-- SheetJS for Client-Side Excel (.xls, .xlsx) Reading (Secure Official Release - async so ~900KB never blocks initial Dashboard load!) -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" async></script>
 
   <!-- Injection of Custom CSS -->
   <link rel="stylesheet" href="style.css">
-  <script src="config.js"></script>
-  <script src="set-importer.js"></script>
+  <script src="config.js" defer></script>
+  <script src="set-importer.js" defer></script>
 </head>
 <body class="p-3 md:p-6">
 
@@ -908,14 +932,18 @@
                   <p class="text-xs text-gray-500">ตรวจสอบโครงสร้างไฟล์ Excel (.xls, .xlsx) เชื่อมโยงหลายรายงาน และเปรียบเทียบข้อมูลก่อนนำเข้าจริง</p>
                 </div>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="badgeSetCloudSync" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                  <i data-lucide="cloud" class="w-3.5 h-3.5"></i>
+                  <span id="badgeSetCloudSyncText">ยังไม่ซิงค์ขึ้นเซิร์ฟเวอร์</span>
+                </span>
                 <span id="badgeLocalCacheStatus" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hidden">
                   <i data-lucide="hard-drive" class="w-3.5 h-3.5"></i>
                   <span>จำไฟล์ในเครื่องนี้แล้ว (Local Cache)</span>
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
                   <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
-                  In-Memory Preview (ไม่แก้ไขข้อมูลจริง)
+                  แยกฐานข้อมูล SET (ไม่ทับไฟล์ครู)
                 </span>
               </div>
             </div>
@@ -995,6 +1023,10 @@
                 <button type="button" id="btnRunSetPreview" class="glass-btn-primary text-sm flex items-center gap-2" disabled>
                   <i data-lucide="play-circle" class="w-4 h-4"></i>
                   <span>ประมวลผลและเปรียบเทียบข้อมูล (Run Preview)</span>
+                </button>
+                <button type="button" id="btnSyncSetToCloud" class="px-4 py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-sm transition flex items-center gap-2" disabled title="บันทึกข้อมูล SET (รวมที่อยู่สำหรับ Admin และตัดเลขบัตร 13 หลัก) ลง Google Sheet ไฟล์ที่ 2">
+                  <i data-lucide="cloud-upload" class="w-4 h-4"></i>
+                  <span>บันทึกขึ้นเซิร์ฟเวอร์ (Google Sheet แยก)</span>
                 </button>
                 <button type="button" id="btnClearSetData" class="text-xs text-gray-500 hover:text-red-600 px-3 py-2 transition flex items-center gap-1">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
@@ -1571,6 +1603,6 @@
 
   <!-- Injection of Custom Frontend JS -->
   <?!= include('JS'); ?>
-  <script src="app.js"></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

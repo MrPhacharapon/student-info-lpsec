@@ -128,3 +128,20 @@
      - แสดงชื่อแผ่นงานที่กำลังอ่าน + จำนวนนักเรียนทั้งหมดที่อ่านได้จากแผ่นงานปัจจุบันในแผง Admin Settings
      - แสดงแถบเตือนสีเหลืองเมื่อเลือกแผ่นงานใหม่ที่ยังไม่บันทึก และล้างแคช LocalStorage ทันทีเมื่อบันทึกแผ่นงานใหม่สำเร็จ
 - **ข้อสังเกตก่อนขึ้น Production:** ต้องทำทั้ง Merge PR เข้า `main` (Vercel Frontend) และ `clasp push` + `clasp deploy` อัปเดต Google Apps Script Deployment `@5` (`AKfycbxcXbd-XhedWvE9c1b6Syl763fqU1fm6Oq2RXA6epjanZsZ34AM5RW-QIZssH2ZQdwq`) หลังได้รับคำอนุมัติ `ship it` จากผู้ใช้
+
+
+---
+
+## ๘. ระบบซิงค์ข้อมูล SET ขึ้นคลาวด์แบบแยก Google Sheet (2-Sheet Architecture + PDPA Address Guard)
+- **มติและคำสั่งจากผู้ใช้ (15 ธันวาคม 2569):** ใช้ Google Sheet ไฟล์ที่ ๒ แยกต่างหาก (`SET_SPREADSHEET_ID`) เพื่อเก็บข้อมูล SET รวมที่อยู่ตามทะเบียนบ้าน โดยให้แสดงที่อยู่เฉพาะตอนล็อกอิน Admin เท่านั้น (คนทั่วไปไม่เห็น)
+- **การเปลี่ยนแปลงเชิงโครงสร้าง (`Code.gs`, `api/students.js`, `index.html`, `app.js`, `test_phase2_sheets.js`):**
+  1. **แยกไฟล์และป้องกันการเขียนทับ (`Code.gs`):**
+     - เพิ่ม `extractSpreadsheetId()` รองรับทั้ง URL เต็มและ ID ล้วนใน `SET_SPREADSHEET_ID`
+     - เพิ่ม `getIsolatedSetSpreadsheetId()` ป้องกันไม่ให้ `SET_SPREADSHEET_ID` ซ้ำกับ `APP_SPREADSHEET_ID`
+     - เพิ่ม `saveSetSnapshot()` (ต้องมี Admin Session Token) บันทึกข้อมูลลงแท็บ `SET_Data` ของไฟล์ที่ ๒ แบบ **Zero-PII (ตัดเลขบัตรประชาชน 13 หลักทิ้งทั้งหมด)** และไม่แตะไฟล์หลักของครู
+  2. **ยืนยันสิทธิ์ Admin เชิงคริปโตบน GET (`Code.gs` + `api/students.js`):**
+     - `doGet` ตรวจ HMAC-SHA256 Session Token ที่ฝั่ง GAS โดยตรง (`authLevel: 'admin' | 'public'`)
+     - Public และ Token ปลอม/หมดอายุ จะ **ไม่ได้รับ `address` และ `spreadsheetId`** ทั้งจาก GAS และ Vercel Edge Gateway
+  3. **หน้าบ้าน Admin (`index.html`, `app.js`):**
+     - เพิ่มปุ่ม `บันทึกขึ้นเซิร์ฟเวอร์ (Google Sheet แยก)` และป้ายสถานะซิงค์บนแท็บ SET Import
+     - การ์ดรายละเอียดและ Modal โปรไฟล์นักเรียนดึงที่อยู่และข้อมูล SET จากคลาวด์อัตโนมัติเมื่อ Admin ล็อกอินจากทุกเครื่อง

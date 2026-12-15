@@ -1146,7 +1146,112 @@ try {
   const sheetDataAfter = JSON.stringify(case13Sheet.data);
   assert.strictEqual(sheetDataAfter, sheetDataBefore, 'Public doGet and preview actions must perform ZERO sheet writes');
 
-  console.log('  ✅ Passed Case 13: Option A admin authentication, PBKDF2 hash verifier, and fail-closed guards');
+  // -----------------------------------------------------------------------
+  // 13.8 Isolated SET Cloud Sync (2-Sheet Architecture) & Admin-Only Address PDPA Guard
+  // -----------------------------------------------------------------------
+  // 13.8.1 URL vs bare ID extraction
+  assert.strictEqual(
+    code.extractSpreadsheetId('https://docs.google.com/spreadsheets/d/1BOXz9430MockSetId123/edit#gid=0'),
+    '1BOXz9430MockSetId123',
+    'Must extract clean Spreadsheet ID from full Google Sheets URL'
+  );
+  assert.strictEqual(
+    code.extractSpreadsheetId('  1BOXz9430MockSetId123  '),
+    '1BOXz9430MockSetId123',
+    'Must trim bare Spreadsheet ID cleanly'
+  );
+
+  // 13.8.2 Isolation Guard: SET_SPREADSHEET_ID must NEVER equal APP_SPREADSHEET_ID
+  dynamicScriptProps.SET_SPREADSHEET_ID = dynamicScriptProps.APP_SPREADSHEET_ID;
+  assert.throws(() => {
+    code.getIsolatedSetSpreadsheetId(global.PropertiesService.getScriptProperties());
+  }, /ห้ามใช้ไฟล์เดียวกัน/, 'Must block if SET_SPREADSHEET_ID equals APP_SPREADSHEET_ID');
+
+  // 13.8.3 Configure isolated SET_SPREADSHEET_ID (as full URL to verify auto-extraction!)
+  dynamicScriptProps.SET_SPREADSHEET_ID = 'https://docs.google.com/spreadsheets/d/mock-isolated-set-db-id/edit';
+  dynamicScriptProps.ENABLE_WRITES = 'false'; // Primary teacher sheet stays strictly Read-Only!
+
+  const mockSetSheet = new MockSheet('SET_Data', [], { strictBounds: false });
+  mockSetSheet.clearContents = () => { mockSetSheet.data = []; };
+
+  const savedOpenByIdSet = global.SpreadsheetApp.openById;
+  global.SpreadsheetApp.openById = (id) => {
+    if (id === 'mock-isolated-set-db-id') {
+      return {
+        getSheetByName: (name) => name === 'SET_Data' ? mockSetSheet : null,
+        insertSheet: () => mockSetSheet,
+        getSheets: () => [mockSetSheet]
+      };
+    }
+    return {
+      getSheetByName: () => activeMockSheet,
+      getSheets: () => [activeMockSheet]
+    };
+  };
+
+  try {
+    // Unauthenticated saveSetSnapshot MUST be rejected
+    const postSetNoAuth = JSON.parse(code.doPost({
+      postData: { contents: JSON.stringify({ action: 'saveSetSnapshot', payload: { records: [{ fullName: 'ทดสอบ' }] } }) }
+    }).getContent());
+    assert.strictEqual(postSetNoAuth.status, 'error');
+    assert.strictEqual(postSetNoAuth.code, 'UNAUTHORIZED', 'Unauthenticated saveSetSnapshot must be UNAUTHORIZED');
+
+    // Authenticated saveSetSnapshot succeeds while ENABLE_WRITES='false', strips citizenId, and never touches primary sheet
+    const primaryBeforeSetSync = JSON.stringify(case13Sheet.data);
+    const postSetAuth = JSON.parse(code.doPost({
+      postData: { contents: JSON.stringify({
+        action: 'saveSetSnapshot',
+        payload: {
+          token: freshToken,
+          records: [{
+            citizenId: '1100100100101', // MUST be stripped (Zero-PII)
+            studentId: '069001',
+            fullName: 'เด็กชายทดสอบ ระบบความปลอดภัย',
+            dob: '01/01/2560',
+            age: '9 ปี',
+            gender: 'ชาย',
+            disabilityTypeSet: 'ออทิสติก',
+            address: '99/1 หมู่ 2 ต.ทดสอบ อ.เมืองลำปาง จ.ลำปาง 52000'
+          }]
+        }
+      }) }
+    }).getContent());
+    assert.strictEqual(postSetAuth.status, 'success', 'Authenticated saveSetSnapshot must succeed even when ENABLE_WRITES=false');
+    assert.strictEqual(postSetAuth.data.count, 1);
+    assert.strictEqual(JSON.stringify(case13Sheet.data), primaryBeforeSetSync, 'Primary teacher sheet MUST remain untouched');
+    assert.strictEqual(JSON.stringify(mockSetSheet.data).includes('1100100100101'), false, 'Zero-PII: 13-digit Citizen ID must NEVER be written to SET_Data sheet');
+
+    // Public doGet (No Token): MUST NOT return home address or spreadsheetId
+    const pubGet = JSON.parse(code.doGet({
+      parameter: { action: 'getStudentDataAndConfig' }
+    }).getContent());
+    assert.strictEqual(pubGet.data.authLevel, 'public');
+    assert.strictEqual(pubGet.data.students[0].address, undefined, 'Public GET must NEVER expose student home address');
+    assert.strictEqual(pubGet.data.config.spreadsheetId, undefined, 'Public GET must NEVER expose spreadsheetId');
+
+    // Forged Token doGet: MUST fall back to public & NEVER expose home address
+    const forgedGet = JSON.parse(code.doGet({
+      parameter: { action: 'getStudentDataAndConfig', token: '9999999999999.forgednonce.1.deadbeef' }
+    }).getContent());
+    assert.strictEqual(forgedGet.data.authLevel, 'public', 'Forged token must NOT get admin authLevel');
+    assert.strictEqual(forgedGet.data.students[0].address, undefined, 'Forged token must NEVER receive home address');
+
+    // Verified Admin Token doGet: MUST return home address and spreadsheetId
+    const adminGet = JSON.parse(code.doGet({
+      parameter: { action: 'getStudentDataAndConfig', token: freshToken }
+    }).getContent());
+    assert.strictEqual(adminGet.data.authLevel, 'admin', 'Valid HMAC token must get admin authLevel');
+    assert.strictEqual(adminGet.data.students[0].address, '99/1 หมู่ 2 ต.ทดสอบ อ.เมืองลำปาง จ.ลำปาง 52000', 'Verified Admin must receive cloud-synced home address');
+    assert.strictEqual(adminGet.data.config.spreadsheetId, 'mock-staging-id', 'Verified Admin must receive spreadsheetId');
+    assert.strictEqual(adminGet.data.config.setSync.count, 1);
+  } finally {
+    global.SpreadsheetApp.openById = savedOpenByIdSet;
+    delete dynamicScriptProps.SET_SPREADSHEET_ID;
+    dynamicScriptProps.ENABLE_WRITES = 'true';
+  }
+
+  console.log('  ✅ Passed Case 13: Option A admin authentication, PBKDF2 hash verifier, fail-closed guards, and 2-sheet SET cloud sync');
 } finally {
   global.PropertiesService.getScriptProperties = savedPropsCase13;
 }

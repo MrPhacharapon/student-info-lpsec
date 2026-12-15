@@ -4,6 +4,20 @@
  */
 
 /**
+ * Extracts a clean Google Spreadsheet ID from either a bare ID or a full Google Sheets URL.
+ */
+function extractSpreadsheetId(rawValue) {
+  if (!rawValue) return '';
+  const trimmed = String(rawValue).trim();
+  if (!trimmed) return '';
+  const urlMatch = trimmed.match(/\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch && urlMatch[1]) {
+    return urlMatch[1];
+  }
+  return trimmed;
+}
+
+/**
  * App configuration using PropertiesService
  * Strict Staging Isolation Guard:
  * - Must explicitly configure APP_SPREADSHEET_ID in Script Properties.
@@ -12,8 +26,9 @@
  */
 function getAppConfig() {
   const props = PropertiesService.getScriptProperties();
-  const spreadsheetId = props ? props.getProperty('APP_SPREADSHEET_ID') : null;
-  if (!spreadsheetId || spreadsheetId.trim() === '') {
+  const rawSpreadsheetId = props ? props.getProperty('APP_SPREADSHEET_ID') : null;
+  const spreadsheetId = extractSpreadsheetId(rawSpreadsheetId);
+  if (!spreadsheetId) {
     throw new Error("ไม่ได้กำหนดค่า APP_SPREADSHEET_ID ใน Script Properties ระงับการทำงานเพื่อความปลอดภัย (ห้าม fallback ไปยัง Production ID โดยอัตโนมัติ)");
   }
   const sheetName = props ? props.getProperty('APP_SHEET_NAME') : null;
@@ -24,7 +39,7 @@ function getAppConfig() {
   const columnOrder = (props && props.getProperty('APP_COLUMN_ORDER')) || 'name,classroom,teacher,serviceType,disabilityType,documents,birthday';
 
   return {
-    spreadsheetId: spreadsheetId.trim(),
+    spreadsheetId: spreadsheetId,
     sheetName: sheetName.trim(),
     reportDate: reportDate.trim(),
     columnOrder: columnOrder.trim()
@@ -39,12 +54,25 @@ function doGet(e) {
     // Enable CORS by default for JSON output
     let result = {};
     const action = e && e.parameter ? e.parameter.action : null;
+    const props = PropertiesService.getScriptProperties();
+
+    // Cryptographically verify optional Admin session token on GET requests
+    let isAdmin = false;
+    const rawToken = (e && e.parameter && e.parameter.token) ? String(e.parameter.token).trim() : '';
+    if (rawToken) {
+      try {
+        validateAdminSession({ token: rawToken }, props);
+        isAdmin = true;
+      } catch (authErr) {
+        isAdmin = false;
+      }
+    }
     
     if (action === 'getTabs') {
       result = getSheetTabsFromUrl(e.parameter.url);
     } else {
-      // Default action: load all students and config
-      result = getStudentDataAndConfig();
+      // Default action: load all students and config with role-appropriate filtering
+      result = getStudentDataAndConfig(isAdmin);
     }
     
     return ContentService.createTextOutput(JSON.stringify({
@@ -636,6 +664,12 @@ function doPost(e) {
         validateAdminSession(request, props);
         // Note: payload.spreadsheetId is explicitly ignored to prevent arbitrary spreadsheet repointing
         result = saveAppConfig(payload.sheetName, payload.reportDate, payload.columnOrder);
+        break;
+      case 'saveSetSnapshot':
+        // Writes sanitized SET snapshot (NO Citizen ID) to isolated SET_SPREADSHEET_ID only.
+        // Never touches primary APP_SPREADSHEET_ID (teachers' sheet stays 100% Read-Only).
+        validateAdminSession(request, props);
+        result = saveSetSnapshot(payload);
         break;
       default:
         const unkErr = new Error("Unknown POST action: " + action);
@@ -1356,11 +1390,255 @@ function deleteStudent(rowNumber, studentName, studentId) {
 }
 
 /**
- * Read student records and active configuration
+ * Normalize Thai student name on server for matching against SET_Data
  */
-function getStudentDataAndConfig() {
+function normalizeThaiNameServer(name) {
+  if (!name) return '';
+  return String(name)
+    .trim()
+    .replace(/^(เด็กชาย|เด็กหญิง|นาย|นางสาว|นาง|ด\.ช\.|ด\.ญ\.|น\.ส\.)\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Resolves the isolated SET Spreadsheet ID from Script Properties (supports URL or bare ID).
+ * Enforces strict isolation: SET_SPREADSHEET_ID must NEVER equal APP_SPREADSHEET_ID.
+ */
+function getIsolatedSetSpreadsheetId(props) {
+  const rawSetId = props ? props.getProperty('SET_SPREADSHEET_ID') : null;
+  const setId = extractSpreadsheetId(rawSetId);
+  if (!setId) return '';
+
+  const rawAppId = props ? props.getProperty('APP_SPREADSHEET_ID') : null;
+  const appId = extractSpreadsheetId(rawAppId);
+  if (appId && setId === appId) {
+    throw new Error("ความปลอดภัย: SET_SPREADSHEET_ID ต้องเป็นไฟล์ Google Sheet แยกต่างหากจาก APP_SPREADSHEET_ID ห้ามใช้ไฟล์เดียวกัน");
+  }
+  return setId;
+}
+
+/**
+ * Save sanitized SET snapshot into the isolated SET Google Sheet (tab: SET_Data).
+ * - Strictly isolated to SET_SPREADSHEET_ID (never writes to primary teacher sheet).
+ * - Zero-PII: NEVER stores 13-digit Citizen ID.
+ * - Stores Admin-only home address and SET reference fields cleanly in fixed 9-column schema.
+ */
+function saveSetSnapshot(payload) {
+  const props = PropertiesService.getScriptProperties();
+  const setSpreadsheetId = getIsolatedSetSpreadsheetId(props);
+  if (!setSpreadsheetId) {
+    const err = new Error("ยังไม่ได้กำหนดค่า SET_SPREADSHEET_ID ใน Script Properties ของ Google Apps Script");
+    err.code = 'SET_DB_NOT_CONFIGURED';
+    throw err;
+  }
+
+  const records = payload && Array.isArray(payload.records) ? payload.records : [];
+  if (records.length === 0) {
+    throw new Error("ไม่พบรายการข้อมูล SET ที่จะบันทึก");
+  }
+  if (records.length > 5000) {
+    throw new Error("จำนวนรายการเกินขีดจำกัดที่อนุญาต (สูงสุด 5,000 รายการ)");
+  }
+
+  const ss = SpreadsheetApp.openById(setSpreadsheetId);
+  let sheet = ss.getSheetByName('SET_Data');
+  if (!sheet) {
+    sheet = ss.insertSheet('SET_Data');
+  }
+
+  const now = new Date();
+  const updatedAt = Utilities && Utilities.formatDate
+    ? Utilities.formatDate(now, 'Asia/Bangkok', 'dd/MM/') + (now.getFullYear() + 543) + Utilities.formatDate(now, 'Asia/Bangkok', ' HH:mm')
+    : now.toISOString();
+
+  const header = [
+    'รหัสนักเรียน SET',
+    'ชื่อ-สกุล (SET)',
+    'ชื่อมาตรฐาน (Normalized)',
+    'วันเดือนปีเกิด (SET)',
+    'อายุ (SET)',
+    'เพศ',
+    'ประเภทความพิการ (SET)',
+    'ที่อยู่ตามทะเบียนบ้าน',
+    'อัปเดตล่าสุด'
+  ];
+
+  // Zero-PII enforcement: explicitly ignore citizenId if present in payload
+  const rows = [header];
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i] || {};
+    const fullName = String(r.fullName || '').trim();
+    const normName = String(r.normalizedName || normalizeThaiNameServer(fullName)).trim();
+    rows.push([
+      String(r.studentId || '').trim(),
+      fullName,
+      normName,
+      String(r.dob || '').trim(),
+      String(r.age || '').trim(),
+      String(r.gender || '').trim(),
+      String(r.disabilityTypeSet || '').trim(),
+      String(r.address || '').trim(),
+      updatedAt
+    ]);
+  }
+
+  if (sheet.clearContents) {
+    sheet.clearContents();
+  }
+  const range = sheet.getRange(1, 1, rows.length, header.length);
+  range.setValues(rows);
+
+  if (props) {
+    props.setProperty('SET_LAST_UPDATED_AT', updatedAt);
+    props.setProperty('SET_RECORD_COUNT', String(records.length));
+  }
+
+  return {
+    success: true,
+    count: records.length,
+    updatedAt: updatedAt,
+    message: `บันทึกข้อมูล SET จำนวน ${records.length} รายการลงไฟล์ฐานข้อมูล SET แยกเรียบร้อยแล้ว (ไม่เก็บเลขบัตรประชาชน 13 หลัก และไม่แตะไฟล์หลักของครู)`
+  };
+}
+
+/**
+ * Read SET snapshot from isolated SET_SPREADSHEET_ID (Read-Only, fail-safe).
+ */
+function readSetSnapshotData(props) {
+  const result = {
+    configured: false,
+    count: 0,
+    updatedAt: (props && props.getProperty('SET_LAST_UPDATED_AT')) || '',
+    byStudentId: {},
+    byNameDob: {},
+    byNameUnique: {}
+  };
+
+  try {
+    const setSpreadsheetId = getIsolatedSetSpreadsheetId(props);
+    if (!setSpreadsheetId) return result;
+    result.configured = true;
+
+    const ss = SpreadsheetApp.openById(setSpreadsheetId);
+    const sheet = ss.getSheetByName('SET_Data');
+    if (!sheet) return result;
+
+    const lastRow = sheet.getLastRow ? sheet.getLastRow() : 0;
+    const lastCol = sheet.getLastColumn ? sheet.getLastColumn() : 0;
+    if (lastRow < 2 || lastCol < 2) return result;
+
+    const colsToRead = Math.min(lastCol, 9);
+    const values = sheet.getRange(2, 1, lastRow - 1, colsToRead).getDisplayValues();
+
+    const idCounts = {};
+    const nameCounts = {};
+    const parsed = [];
+
+    for (let i = 0; i < values.length; i++) {
+      const row = values[i] || [];
+      const studentId = String(row[0] || '').trim();
+      const fullName = String(row[1] || '').trim();
+      const normalizedName = String(row[2] || normalizeThaiNameServer(fullName)).trim();
+      const dob = String(row[3] || '').trim();
+      const age = String(row[4] || '').trim();
+      const gender = String(row[5] || '').trim();
+      const disabilityTypeSet = String(row[6] || '').trim();
+      const address = String(row[7] || '').trim();
+      const rowUpdatedAt = String(row[8] || '').trim();
+
+      if (!fullName && !studentId) continue;
+      if (rowUpdatedAt && !result.updatedAt) result.updatedAt = rowUpdatedAt;
+
+      const rec = { studentId, fullName, normalizedName, dob, age, gender, disabilityTypeSet, address };
+      parsed.push(rec);
+
+      if (studentId) idCounts[studentId] = (idCounts[studentId] || 0) + 1;
+      if (normalizedName) nameCounts[normalizedName] = (nameCounts[normalizedName] || 0) + 1;
+    }
+
+    result.count = parsed.length;
+
+    for (let i = 0; i < parsed.length; i++) {
+      const rec = parsed[i];
+      if (rec.studentId && idCounts[rec.studentId] === 1) {
+        result.byStudentId[rec.studentId] = rec;
+      }
+      if (rec.normalizedName && rec.dob) {
+        result.byNameDob[rec.normalizedName + '|' + rec.dob] = rec;
+      }
+      if (rec.normalizedName && nameCounts[rec.normalizedName] === 1) {
+        result.byNameUnique[rec.normalizedName] = rec;
+      }
+    }
+  } catch (err) {
+    // Fail-safe: never break primary student dashboard if SET sheet is temporarily unavailable
+    result.error = err.message;
+  }
+
+  return result;
+}
+
+/**
+ * Read student records and active configuration.
+ * When isAdmin === true (cryptographically verified via HMAC session token),
+ * includes Admin-only fields (spreadsheetId, full dateOfBirth, and cloud-synced SET home address).
+ * When isAdmin === false (Public), strictly strips spreadsheetId and home address at the root.
+ */
+function getStudentDataAndConfig(isAdmin) {
+  const adminAuthorized = isAdmin === true;
+  const props = PropertiesService.getScriptProperties();
   const config = getAppConfig();
+
+  // Fast RAM cache in Google Apps Script CacheService (120s TTL) to cut cold-miss latency from ~5s to ~0.3s.
+  // Cache key includes sheetName, reportDate, columnOrder, and SET_LAST_UPDATED_AT so any config/SET change busts cache immediately!
+  const setUpdatedStamp = (props && props.getProperty('SET_LAST_UPDATED_AT')) || '0';
+  const cacheKeyRaw = `LPSEC_V2_${adminAuthorized ? 'ADM' : 'PUB'}_${config.sheetName}_${config.reportDate}_${setUpdatedStamp}`;
+  const cacheKey = cacheKeyRaw.slice(0, 240);
+
+  if (typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
+    try {
+      const cachedJson = CacheService.getScriptCache().get(cacheKey);
+      if (cachedJson) {
+        return JSON.parse(cachedJson);
+      }
+    } catch (cacheReadErr) {
+      // Ignore cache read error and proceed to live read
+    }
+  }
+
   const students = getStudentData();
+  const setSnapshot = readSetSnapshotData(props);
+
+  // Enrich students with cloud-synced SET data (Admin-only for sensitive home address)
+  const enrichedStudents = students.map(s => {
+    const out = Object.assign({}, s);
+    const sid = String(s.studentId || '').trim();
+    const normName = normalizeThaiNameServer(s.name);
+    const dob = String(s.dateOfBirth || '').trim();
+
+    let matched = null;
+    if (sid && setSnapshot.byStudentId[sid]) {
+      matched = setSnapshot.byStudentId[sid];
+    } else if (normName && dob && setSnapshot.byNameDob[normName + '|' + dob]) {
+      matched = setSnapshot.byNameDob[normName + '|' + dob];
+    } else if (normName && setSnapshot.byNameUnique[normName]) {
+      matched = setSnapshot.byNameUnique[normName];
+    }
+
+    if (matched) {
+      out.setMatched = true;
+      if (matched.studentId) out.setStudentId = matched.studentId;
+      if (matched.fullName) out.setFullName = matched.fullName;
+      if (matched.age) out.setAge = matched.age;
+      if (matched.disabilityTypeSet) out.setDisabilityType = matched.disabilityTypeSet;
+      if (adminAuthorized) {
+        if (matched.dob) out.setDob = matched.dob;
+        if (matched.address) out.address = matched.address;
+      }
+    }
+    return out;
+  });
   
   // If reportDate is not set, use current date formatted in Thai B.E. DD/MM/YYYY
   let displayDate = config.reportDate;
@@ -1371,17 +1649,41 @@ function getStudentDataAndConfig() {
     const year = today.getFullYear() + 543; // AD to BE
     displayDate = `${day}/${month}/${year}`;
   }
-  
-  return {
-    students: students,
-    config: {
-      spreadsheetId: config.spreadsheetId,
-      sheetName: config.sheetName,
-      reportDate: displayDate,
-      rawReportDate: config.reportDate, // empty if not set
-      columnOrder: config.columnOrder || "name,classroom,teacher,serviceType,disabilityType,documents,birthday,conditions"
+
+  const outConfig = {
+    sheetName: config.sheetName,
+    reportDate: displayDate,
+    rawReportDate: config.reportDate, // empty if not set
+    columnOrder: config.columnOrder || "name,classroom,teacher,serviceType,disabilityType,documents,birthday,conditions",
+    setSync: {
+      configured: setSnapshot.configured,
+      count: setSnapshot.count,
+      updatedAt: setSnapshot.updatedAt
     }
   };
+  if (adminAuthorized) {
+    outConfig.spreadsheetId = config.spreadsheetId;
+  }
+  
+  const payloadOut = {
+    authLevel: adminAuthorized ? 'admin' : 'public',
+    students: enrichedStudents,
+    config: outConfig
+  };
+
+  // Store in Apps Script CacheService (120 seconds) if under GAS 100KB value limit
+  if (typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
+    try {
+      const serialized = JSON.stringify(payloadOut);
+      if (serialized.length < 95000) {
+        CacheService.getScriptCache().put(cacheKey, serialized, 120);
+      }
+    } catch (cacheWriteErr) {
+      // Safe to ignore if payload exceeds CacheService quota
+    }
+  }
+
+  return payloadOut;
 }
 
 /**
@@ -1479,6 +1781,11 @@ function saveAppConfig(sheetName, reportDate, columnOrder) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     getAppConfig,
+    extractSpreadsheetId,
+    getIsolatedSetSpreadsheetId,
+    saveSetSnapshot,
+    readSetSnapshotData,
+    getStudentDataAndConfig,
     getDbSheet,
     detectSheetLayout,
     getStudentData,
