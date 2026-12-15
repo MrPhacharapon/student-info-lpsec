@@ -1222,22 +1222,21 @@ try {
     assert.strictEqual(JSON.stringify(case13Sheet.data), primaryBeforeSetSync, 'Primary teacher sheet MUST remain untouched');
     assert.strictEqual(JSON.stringify(mockSetSheet.data).includes('1100100100101'), false, 'Zero-PII: 13-digit Citizen ID must NEVER be written to SET_Data sheet');
 
-    // Public doGet (No Token): returns home address per Product Owner directive,
-    // while strictly hiding spreadsheetId and full SET dateOfBirth (setDob)
+    // Public doGet (No Token): returns home address & full SET DOB per Product Owner directive,
+    // while strictly hiding spreadsheetId and never storing citizenId
     const pubGet = JSON.parse(code.doGet({
       parameter: { action: 'getStudentDataAndConfig' }
     }).getContent());
     assert.strictEqual(pubGet.data.authLevel, 'public');
     assert.strictEqual(pubGet.data.students[0].address, '99/1 หมู่ 2 ต.ทดสอบ อ.เมืองลำปาง จ.ลำปาง 52000', 'Public GET must return home address per owner directive');
-    assert.strictEqual(pubGet.data.students[0].setDob, undefined, 'Public GET must NOT expose full SET dateOfBirth');
+    assert.strictEqual(pubGet.data.students[0].setDob, '01/01/2560', 'Public GET must return full SET DOB per owner directive');
     assert.strictEqual(pubGet.data.config.spreadsheetId, undefined, 'Public GET must NEVER expose spreadsheetId');
 
-    // Forged Token doGet: MUST fall back to public & NEVER expose spreadsheetId or full setDob
+    // Forged Token doGet: MUST fall back to public & NEVER expose spreadsheetId
     const forgedGet = JSON.parse(code.doGet({
       parameter: { action: 'getStudentDataAndConfig', token: '9999999999999.forgednonce.1.deadbeef' }
     }).getContent());
     assert.strictEqual(forgedGet.data.authLevel, 'public', 'Forged token must NOT get admin authLevel');
-    assert.strictEqual(forgedGet.data.students[0].setDob, undefined, 'Forged token must NEVER receive full SET DOB');
     assert.strictEqual(forgedGet.data.config.spreadsheetId, undefined, 'Forged token must NEVER receive spreadsheetId');
 
     // Verified Admin Token doGet: MUST return home address, full setDob, and spreadsheetId

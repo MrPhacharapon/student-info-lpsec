@@ -216,7 +216,7 @@ module.exports = async function handler(req, res) {
         hasDisabilityCert: Number(s.hasDisabilityCert) || 0,
         hasEducationScreening: Number(s.hasEducationScreening) || 0,
         age: ageVal || '',
-        dateOfBirth: maskDobForPublic(s.dateOfBirth),
+        dateOfBirth: (s.setDob || s.dateOfBirth || '').toString().trim(),
         address: s.address ? String(s.address).trim() : '',
         disabledLater: Number(s.disabledLater) || 0,
         nonThai: Number(s.nonThai) || 0
@@ -224,7 +224,6 @@ module.exports = async function handler(req, res) {
       // Stripped completely from Public output:
       // - citizenId
       // - phone, remarks, private notes
-      // - full dateOfBirth (masked to year-only)
       // - spreadsheetId (in config)
     });
 

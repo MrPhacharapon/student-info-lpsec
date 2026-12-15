@@ -33,7 +33,7 @@ async function testBatch1() {
   assert.strictEqual('phone' in sample, false, 'phone must NOT exist in public output');
   assert.strictEqual('spreadsheetId' in (publicResult.data.config || {}), false, 'spreadsheetId must NOT exist in public config');
   assert.ok(sample.age && sample.age.includes('ปี'), 'Age must be populated for dashboard charts');
-  assert.ok(sample.dateOfBirth.includes('เฉพาะเจ้าหน้าที่'), 'DateOfBirth must be masked for public');
+  assert.ok(sample.dateOfBirth && !sample.dateOfBirth.includes('เฉพาะเจ้าหน้าที่'), 'Full DateOfBirth must be shown per owner directive');
   assert.ok(resPublic.headers['cache-control'].includes('s-maxage=300'), 'Must include CDN cache-control');
   console.log('  ✅ [PASS] 1. Public Allowlist & Zero-PII Sanitization Verified');
 
