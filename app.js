@@ -408,6 +408,11 @@ function saveFieldVisibility(vis) {
     applyFilters();
     renderDashboard();
 
+    // Always keep Admin sheet status & student count badge in sync
+    if (typeof updateAdminSheetStatusSummary === 'function') {
+      updateAdminSheetStatusSummary();
+    }
+
     // If Admin panel is currently open and authenticated, refresh Admin settings with latest spreadsheetId & tabs
     if (!fromCache && state.adminToken && !$('#adminSection').hasClass('hidden')) {
       initAdminSettingsPanel();
@@ -822,6 +827,13 @@ function saveFieldVisibility(vis) {
       fetchAdminSheetTabs(false);
     });
 
+    // Update unsaved Sheet Tab indicator when Admin changes the dropdown
+    $('#adminSheetTabSelect').on('change', function() {
+      if (typeof updateAdminSheetStatusSummary === 'function') {
+        updateAdminSheetStatusSummary();
+      }
+    });
+
     // Admin Save Settings Button
     $('#btnAdminSaveSettings').click(function() {
       const url = $('#adminSpreadsheetUrl').val();
@@ -891,12 +903,31 @@ function saveFieldVisibility(vis) {
         .withFailureHandler(function(err) {
           showLoading(false);
           if (err && err.message && err.message.includes('ENABLE_WRITES')) {
+            const esc = (v) => String(v || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+            const activeSheet = (state.appConfig && state.appConfig.sheetName) ? state.appConfig.sheetName : '-';
+            const activeCount = Array.isArray(state.allStudents) ? state.allStudents.length.toLocaleString('th-TH') : '0';
             Swal.fire({
-              icon: 'info',
-              title: 'บันทึกการแสดงผลสำเร็จ',
-              html: 'บันทึกการตั้งค่าเปิด/ปิดหัวข้อข้อมูลนักเรียนบนหน้าเว็บเรียบร้อยแล้ว<br/><div class="mt-3 p-3 bg-amber-50 text-amber-900 rounded-xl text-xs text-left border border-amber-200 leading-relaxed"><strong>🔒 การป้องกันความปลอดภัย:</strong> ฐานข้อมูล Google Sheets ถูกล็อกไว้ในโหมดอ่านอย่างเดียว (Fail-Closed: Read-Only) เพื่อป้องกันข้อมูลจริง จึงไม่อนุญาตให้อัปเดตการตั้งค่าแผ่นงานบนคลาวด์ แต่การตั้งค่าแสดงผลบนหน้าเว็บถูกบันทึกและมีผลทันที</div>',
+              icon: 'warning',
+              title: 'ไม่สามารถบันทึกแผ่นงานได้ (โหมด Read-Only)',
+              html: `
+                <div class="text-left text-sm space-y-2.5 leading-relaxed">
+                  <p class="text-gray-700">แผ่นงาน <strong>"${esc(sheetName)}"</strong> และวันที่รายงาน <strong>ยังไม่ถูกบันทึกขึ้นระบบคลาวด์</strong> เนื่องจากหลังบ้านตั้งค่า <code class="px-1.5 py-0.5 bg-gray-100 rounded text-xs">ENABLE_WRITES = false</code> เพื่อป้องกันข้อมูลจริงใน Google Sheets</p>
+                  <div class="p-3 bg-emerald-50 text-emerald-950 rounded-xl text-xs border border-emerald-200">
+                    <strong>📊 ข้อมูลที่ระบบอ่านอยู่ปัจจุบัน:</strong> แผ่นงาน <strong>${esc(activeSheet)}</strong> (จำนวน <strong>${activeCount} คน</strong>)
+                  </div>
+                  <div class="p-3 bg-amber-50 text-amber-950 rounded-xl text-xs border border-amber-200">
+                    <strong>💡 วิธีเปลี่ยนแผ่นงานขณะที่ยังล็อกโหมด Read-Only:</strong><br/>
+                    ไปที่ <em>Google Apps Script &rarr; การตั้งค่าโครงการ (Script Properties)</em> แล้วแก้ค่า <code>APP_SHEET_NAME</code> และ <code>APP_REPORT_DATE</code> โดยตรง<br/>
+                    <span class="text-amber-800">(ส่วนการติ๊กเปิด/ปิดหัวข้อ Field Visibility ในเครื่องนี้ถูกบันทึกเรียบร้อยแล้ว)</span>
+                  </div>
+                </div>
+              `,
+              confirmButtonText: 'เข้าใจแล้ว',
               confirmButtonColor: '#2E7D32'
             });
+            if (typeof updateAdminSheetStatusSummary === 'function') {
+              updateAdminSheetStatusSummary();
+            }
           } else {
             Swal.fire('ข้อผิดพลาด', 'ระบบหลังบ้านผิดพลาด: ' + err.message, 'error');
           }
@@ -1035,6 +1066,9 @@ function saveFieldVisibility(vis) {
             select.val(currentSelectedSheet);
           }
           select.trigger('change.select2');
+          if (typeof updateAdminSheetStatusSummary === 'function') {
+            updateAdminSheetStatusSummary();
+          }
           if (!isAuto) {
             Swal.fire('สำเร็จ', 'ดึงข้อมูลแผ่นงานเรียบร้อยแล้ว กรุณาเลือกแผ่นงานที่ต้องการด้านล่าง', 'success');
           }
@@ -1051,6 +1085,30 @@ function saveFieldVisibility(vis) {
         }
       })
       .getSheetTabsFromUrl(url);
+  }
+
+  // Update active Sheet Tab & total students read summary in Admin panel
+  function updateAdminSheetStatusSummary() {
+    const activeSheet = (state.appConfig && state.appConfig.sheetName) ? String(state.appConfig.sheetName).trim() : '-';
+    const totalStudents = Array.isArray(state.allStudents) ? state.allStudents.length : 0;
+    const formattedCount = totalStudents.toLocaleString('th-TH');
+
+    $('#adminCurrentSheetName').text(activeSheet);
+    $('#adminCurrentSheetStudentCount').text(formattedCount);
+    $('#adminSheetTabCountBadge').text(formattedCount);
+
+    const selectedSheet = ($('#adminSheetTabSelect').val() || '').toString().trim();
+    const $notice = $('#adminUnsavedTabNotice');
+    if (selectedSheet && activeSheet && activeSheet !== '-' && selectedSheet !== activeSheet) {
+      $('#adminUnsavedTabNoticeText').text(
+        `กำลังเลือกแผ่นงาน "${selectedSheet}" (ยังไม่บันทึก) — ระบบยังคงอ่านและแสดงข้อมูลจากแผ่นงาน "${activeSheet}" จำนวน ${formattedCount} คน`
+      );
+      $notice.removeClass('hidden');
+    } else {
+      $notice.addClass('hidden');
+    }
+
+    if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
   // Admin settings panel initialization
@@ -1114,6 +1172,9 @@ function saveFieldVisibility(vis) {
     $('#admin_vis_educationDocs').prop('checked', vis.educationDocs !== false);
     $('#admin_vis_address').prop('checked', vis.address !== false);
     $('#admin_vis_specialStatus').prop('checked', vis.specialStatus !== false);
+
+    // Update Active Sheet Tab & Student Count Summary
+    updateAdminSheetStatusSummary();
 
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
