@@ -886,6 +886,24 @@ function saveFieldVisibility(vis) {
         .withSuccessHandler(function(res) {
           showLoading(false);
           if (res.success) {
+            // Clear stale browser cache so old Sheet Tab data never flashes on reload
+            try {
+              if (typeof localStorage !== 'undefined') {
+                localStorage.removeItem(STUDENT_CACHE_KEY);
+              }
+            } catch (e) {
+              console.warn('Could not clear student cache after config update:', e);
+            }
+            // Immediately reflect updated config in state
+            if (state.appConfig) {
+              state.appConfig.sheetName = sheetName;
+              state.appConfig.reportDate = reportDateStr;
+              state.appConfig.rawReportDate = reportDateStr;
+              state.appConfig.columnOrder = colOrderStr;
+            }
+            if (typeof updateAdminSheetStatusSummary === 'function') {
+              updateAdminSheetStatusSummary();
+            }
             Swal.fire({
               icon: 'success',
               title: 'บันทึกสำเร็จ',

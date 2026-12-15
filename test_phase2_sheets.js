@@ -744,9 +744,22 @@ try {
     code.deleteStudent(3, 'เด็กชายทดสอบ');
   }, /ENABLE_WRITES != true/, 'Must block deleteStudent when ENABLE_WRITES is false');
 
-  const saveConfigBlocked = code.saveAppConfig('mock-sheet', '21/10/2569', 'name,classroom');
-  assert.strictEqual(saveConfigBlocked.success, false);
-  assert.match(saveConfigBlocked.message, /ENABLE_WRITES != true/, 'Must block saveAppConfig when ENABLE_WRITES is false');
+  // Option B: Read-only portal view config (saveAppConfig) MUST work in Read-Only mode
+  // (it updates Script Properties only and never writes to Google Sheets rows),
+  // while rejecting non-existent sheet tabs.
+  const saveConfigAllowedInReadOnly = code.saveAppConfig('mock-sheet', '21/10/2569', 'name,classroom');
+  assert.strictEqual(saveConfigAllowedInReadOnly.success, true, 'Option B: saveAppConfig must succeed while ENABLE_WRITES is false');
+
+  // Verify non-existent sheet tab is rejected even in saveAppConfig
+  const savedOpenByIdForCheck = global.SpreadsheetApp.openById;
+  global.SpreadsheetApp.openById = () => ({
+    getSheetByName: (name) => name === 'mock-sheet' ? activeMockSheet : null,
+    getSheets: () => [activeMockSheet]
+  });
+  const saveConfigMissingTab = code.saveAppConfig('non-existent-tab-404', '21/10/2569', 'name,classroom');
+  assert.strictEqual(saveConfigMissingTab.success, false, 'saveAppConfig must reject non-existent sheet tab');
+  assert.match(saveConfigMissingTab.message, /ไม่พบแผ่นงานชื่อ 'non-existent-tab-404'/, 'Must return clear error when sheet tab does not exist');
+  global.SpreadsheetApp.openById = savedOpenByIdForCheck;
 
   // Missing / empty ENABLE_WRITES
   delete dynamicScriptProps.ENABLE_WRITES;
@@ -1072,7 +1085,14 @@ try {
   assert.strictEqual(postSaveConfigNoAuth.status, 'error');
   assert.strictEqual(postSaveConfigNoAuth.code, 'UNAUTHORIZED', 'doPost saveAppConfig without token must be UNAUTHORIZED');
 
-  // Authenticated saveAppConfig
+  // Authenticated saveAppConfig when ENABLE_WRITES='false' (Option B Read-Only Portal Switch)
+  dynamicScriptProps.ENABLE_WRITES = 'false';
+  const postCreateBlockedReadOnly = JSON.parse(code.doPost({
+    postData: { contents: JSON.stringify({ action: 'createStudent', payload: { token: freshToken, name: 'นักเรียนใหม่' } }) }
+  }).getContent());
+  assert.strictEqual(postCreateBlockedReadOnly.status, 'error');
+  assert.strictEqual(postCreateBlockedReadOnly.code, 'WRITES_DISABLED', 'Authenticated createStudent MUST still be blocked when ENABLE_WRITES=false');
+
   const postSaveConfigAuth = JSON.parse(code.doPost({
     postData: { contents: JSON.stringify({
       action: 'saveAppConfig',
@@ -1084,8 +1104,9 @@ try {
       }
     }) }
   }).getContent());
-  assert.strictEqual(postSaveConfigAuth.status, 'success', 'Authenticated saveAppConfig must succeed');
+  assert.strictEqual(postSaveConfigAuth.status, 'success', 'Authenticated saveAppConfig must succeed even when ENABLE_WRITES=false');
   assert.strictEqual(dynamicScriptProps.APP_REPORT_DATE, '25/10/2569');
+  dynamicScriptProps.ENABLE_WRITES = 'true';
 
   // -----------------------------------------------------------------------
   // 13.6 Config repoint rejection (Spreadsheet ID immutability)
