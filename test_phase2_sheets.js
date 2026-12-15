@@ -1222,27 +1222,30 @@ try {
     assert.strictEqual(JSON.stringify(case13Sheet.data), primaryBeforeSetSync, 'Primary teacher sheet MUST remain untouched');
     assert.strictEqual(JSON.stringify(mockSetSheet.data).includes('1100100100101'), false, 'Zero-PII: 13-digit Citizen ID must NEVER be written to SET_Data sheet');
 
-    // Public doGet (No Token): MUST NOT return home address or spreadsheetId
+    // Public doGet (No Token): returns home address & full SET DOB per Product Owner directive,
+    // while strictly hiding spreadsheetId and never storing citizenId
     const pubGet = JSON.parse(code.doGet({
       parameter: { action: 'getStudentDataAndConfig' }
     }).getContent());
     assert.strictEqual(pubGet.data.authLevel, 'public');
-    assert.strictEqual(pubGet.data.students[0].address, undefined, 'Public GET must NEVER expose student home address');
+    assert.strictEqual(pubGet.data.students[0].address, '99/1 หมู่ 2 ต.ทดสอบ อ.เมืองลำปาง จ.ลำปาง 52000', 'Public GET must return home address per owner directive');
+    assert.strictEqual(pubGet.data.students[0].setDob, '01/01/2560', 'Public GET must return full SET DOB per owner directive');
     assert.strictEqual(pubGet.data.config.spreadsheetId, undefined, 'Public GET must NEVER expose spreadsheetId');
 
-    // Forged Token doGet: MUST fall back to public & NEVER expose home address
+    // Forged Token doGet: MUST fall back to public & NEVER expose spreadsheetId
     const forgedGet = JSON.parse(code.doGet({
       parameter: { action: 'getStudentDataAndConfig', token: '9999999999999.forgednonce.1.deadbeef' }
     }).getContent());
     assert.strictEqual(forgedGet.data.authLevel, 'public', 'Forged token must NOT get admin authLevel');
-    assert.strictEqual(forgedGet.data.students[0].address, undefined, 'Forged token must NEVER receive home address');
+    assert.strictEqual(forgedGet.data.config.spreadsheetId, undefined, 'Forged token must NEVER receive spreadsheetId');
 
-    // Verified Admin Token doGet: MUST return home address and spreadsheetId
+    // Verified Admin Token doGet: MUST return home address, full setDob, and spreadsheetId
     const adminGet = JSON.parse(code.doGet({
       parameter: { action: 'getStudentDataAndConfig', token: freshToken }
     }).getContent());
     assert.strictEqual(adminGet.data.authLevel, 'admin', 'Valid HMAC token must get admin authLevel');
     assert.strictEqual(adminGet.data.students[0].address, '99/1 หมู่ 2 ต.ทดสอบ อ.เมืองลำปาง จ.ลำปาง 52000', 'Verified Admin must receive cloud-synced home address');
+    assert.strictEqual(adminGet.data.students[0].setDob, '01/01/2560', 'Verified Admin must receive full SET DOB');
     assert.strictEqual(adminGet.data.config.spreadsheetId, 'mock-staging-id', 'Verified Admin must receive spreadsheetId');
     assert.strictEqual(adminGet.data.config.setSync.count, 1);
   } finally {
