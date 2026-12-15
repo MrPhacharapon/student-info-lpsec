@@ -9,6 +9,7 @@ const ALLOWED_POST_ACTIONS = [
   'verifyAdminPassword',
   'adminLogout',
   'saveAppConfig',
+  'saveSetSnapshot',
   'createStudent',
   'updateStudent',
   'deleteStudent'
@@ -103,7 +104,23 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      // 1.3 Forward to Google Apps Script
+      // 1.3 Defense-in-depth Zero-PII strip for saveSetSnapshot (NEVER forward 13-digit citizenId)
+      if (action === 'saveSetSnapshot' && body.payload && Array.isArray(body.payload.records)) {
+        body.payload = Object.assign({}, body.payload, {
+          records: body.payload.records.map(rec => ({
+            studentId: rec && rec.studentId ? String(rec.studentId).trim() : '',
+            fullName: rec && rec.fullName ? String(rec.fullName).trim() : '',
+            normalizedName: rec && rec.normalizedName ? String(rec.normalizedName).trim() : '',
+            dob: rec && rec.dob ? String(rec.dob).trim() : '',
+            age: rec && rec.age ? String(rec.age).trim() : '',
+            gender: rec && rec.gender ? String(rec.gender).trim() : '',
+            disabilityTypeSet: rec && rec.disabilityTypeSet ? String(rec.disabilityTypeSet).trim() : '',
+            address: rec && rec.address ? String(rec.address).trim() : ''
+          }))
+        });
+      }
+
+      // 1.4 Forward to Google Apps Script
       const response = await fetch(GAS_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -133,10 +150,13 @@ module.exports = async function handler(req, res) {
     const adminToken = req.headers['x-admin-token'] || 
       (req.headers.authorization && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null) || 
       query.token;
-    const isAdmin = Boolean(adminToken && typeof adminToken === 'string' && adminToken.trim().length > 10);
+    const hasTokenCandidate = Boolean(adminToken && typeof adminToken === 'string' && adminToken.trim().length > 10);
 
-    // 2.3 Fetch from Google Apps Script
-    const targetUrl = `${GAS_API_URL}?action=${encodeURIComponent(action)}` + (query.url ? `&url=${encodeURIComponent(query.url)}` : '');
+    // 2.3 Fetch from Google Apps Script (forward token for cryptographic HMAC verification at GAS)
+    let targetUrl = `${GAS_API_URL}?action=${encodeURIComponent(action)}` + (query.url ? `&url=${encodeURIComponent(query.url)}` : '');
+    if (hasTokenCandidate) {
+      targetUrl += `&token=${encodeURIComponent(adminToken.trim())}`;
+    }
     const response = await fetch(targetUrl);
     if (!response.ok) {
       throw new Error(`Google Apps Script API responded with HTTP status ${response.status}`);
@@ -151,14 +171,19 @@ module.exports = async function handler(req, res) {
     }
 
     // -------------------------------------------------------------------------
-    // 2.4 Data Sanitization & Allowlist (Public vs Admin)
+    // 2.4 Data Sanitization & Allowlist (Public vs Cryptographically Verified Admin)
     // -------------------------------------------------------------------------
     const rawData = json.data || {};
     const rawStudents = rawData.students || [];
     const rawConfig = rawData.config || {};
 
-    if (isAdmin) {
-      // Admin: Return full data with private no-store headers
+    // Trust backend HMAC verification when authLevel is present; fallback to token check only during pre-deploy transition
+    const isVerifiedAdmin = rawData.authLevel !== undefined
+      ? (rawData.authLevel === 'admin' && hasTokenCandidate)
+      : hasTokenCandidate;
+
+    if (isVerifiedAdmin) {
+      // Verified Admin: Return full data (including home address & spreadsheetId) with private no-store headers
       res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
       return res.status(200).json(json);
     }
@@ -210,7 +235,12 @@ module.exports = async function handler(req, res) {
     };
 
     // Public Cache Headers: Edge CDN 5 mins, Stale while revalidate 10 mins
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+    // Note: If a caller supplied an invalid/expired token, do NOT cache that response at CDN.
+    if (hasTokenCandidate) {
+      res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+    }
     return res.status(200).json({
       status: 'success',
       data: {
