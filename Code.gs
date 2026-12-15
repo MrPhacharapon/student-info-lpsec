@@ -417,12 +417,12 @@ function generateAdminSessionToken(props, customTimestamp) {
 }
 
 /**
- * Validates admin write authorization token
+ * Validates admin session token (HMAC-SHA256, 15-minute TTL, TOKEN_EPOCH revocation).
+ * Does NOT require ENABLE_WRITES='true', allowing read-only portal configuration
+ * (e.g. switching active Sheet Tab / report date / column order) and logout safely.
  * Requires ADMIN_HMAC_SECRET in ScriptProperties. Never uses fallback secrets.
  */
-function validateWriteAuth(request, props) {
-  checkWritesEnabled(props);
-
+function validateAdminSession(request, props) {
   const hmacSecret = props ? props.getProperty('ADMIN_HMAC_SECRET') : null;
   if (!hmacSecret || hmacSecret.trim() === '') {
     const err = new Error("ระบบยังไม่ได้ตั้งค่าคีย์ลับ HMAC (ADMIN_HMAC_SECRET) ใน Script Properties");
@@ -474,6 +474,15 @@ function validateWriteAuth(request, props) {
   }
 
   return true;
+}
+
+/**
+ * Validates admin write authorization for Google Sheets row mutations.
+ * Enforces BOTH fail-closed ENABLE_WRITES='true' AND valid Admin session token.
+ */
+function validateWriteAuth(request, props) {
+  checkWritesEnabled(props);
+  return validateAdminSession(request, props);
 }
 
 /**
@@ -606,7 +615,7 @@ function doPost(e) {
         }
         break;
       case 'adminLogout':
-        validateWriteAuth(request, props);
+        validateAdminSession(request, props);
         result = handleAdminLogout(props);
         break;
       case 'createStudent':
@@ -622,7 +631,9 @@ function doPost(e) {
         result = deleteStudent(payload.rowNumber, payload.studentName, payload.studentId);
         break;
       case 'saveAppConfig':
-        validateWriteAuth(request, props);
+        // Read-only portal view configuration (sheet tab, report date, column order).
+        // Requires valid Admin session token, but does NOT mutate Google Sheets rows.
+        validateAdminSession(request, props);
         // Note: payload.spreadsheetId is explicitly ignored to prevent arbitrary spreadsheet repointing
         result = saveAppConfig(payload.sheetName, payload.reportDate, payload.columnOrder);
         break;
@@ -1409,25 +1420,53 @@ function getSheetTabsFromUrl(spreadsheetUrl) {
 }
 
 /**
- * Save new app settings configurations to script properties
- * Note: APP_SPREADSHEET_ID is strictly immutable via API to prevent arbitrary spreadsheet repointing.
+ * Save new app settings configurations to script properties.
+ * - Updates only read-only portal view properties (APP_SHEET_NAME, APP_REPORT_DATE, APP_COLUMN_ORDER).
+ * - Never writes or modifies any student row in Google Sheets (safe while ENABLE_WRITES = false).
+ * - APP_SPREADSHEET_ID is strictly immutable via API to prevent arbitrary spreadsheet repointing.
+ * - Verifies that the target sheet tab exists inside the configured spreadsheet before saving.
  */
 function saveAppConfig(sheetName, reportDate, columnOrder) {
   try {
     const props = PropertiesService.getScriptProperties();
-    checkWritesEnabled(props);
 
     if (!sheetName || sheetName.trim() === '') {
       throw new Error("กรุณาระบุชื่อแผ่นงาน (Sheet Name)");
     }
-    props.setProperty('APP_SHEET_NAME', sheetName.trim());
-    props.setProperty('APP_REPORT_DATE', (reportDate || '').trim());
+
+    const cleanSheetName = sheetName.trim();
+    const spreadsheetId = props ? props.getProperty('APP_SPREADSHEET_ID') : null;
+    if (!spreadsheetId || spreadsheetId.trim() === '') {
+      throw new Error("ไม่ได้กำหนดค่า APP_SPREADSHEET_ID ใน Script Properties");
+    }
+
+    // Verify target sheet exists in the immutable configured spreadsheet (read-only check)
+    const ss = SpreadsheetApp.openById(spreadsheetId.trim());
+    let matchedSheet = ss.getSheetByName(cleanSheetName);
+    if (!matchedSheet && ss.getSheets) {
+      const sheets = ss.getSheets();
+      for (let i = 0; i < sheets.length; i++) {
+        if (sheets[i].getSheetId && sheets[i].getSheetId().toString() === cleanSheetName) {
+          matchedSheet = sheets[i];
+          break;
+        }
+      }
+    }
+    if (!matchedSheet) {
+      throw new Error("ไม่พบแผ่นงานชื่อ '" + cleanSheetName + "' ในไฟล์ Google Sheet ปัจจุบัน กรุณาดึงรายชื่อแผ่นงานใหม่อีกครั้ง");
+    }
+
+    const cleanReportDate = (reportDate || '').trim();
+    props.setProperty('APP_SHEET_NAME', cleanSheetName);
+    props.setProperty('APP_REPORT_DATE', cleanReportDate);
     if (columnOrder) {
       props.setProperty('APP_COLUMN_ORDER', columnOrder.trim());
     }
     return {
       success: true,
-      message: "บันทึกการตั้งค่าระบบเรียบร้อยแล้ว (Spreadsheet ID ถูกป้องกันไม่ให้เปลี่ยนแปลงผ่าน API)"
+      sheetName: cleanSheetName,
+      reportDate: cleanReportDate,
+      message: "บันทึกการตั้งค่าระบบเรียบร้อยแล้ว (เปลี่ยนแผ่นงานเป็น '" + cleanSheetName + "' — ข้อมูลใน Google Sheets ยังคงโหมดอ่านอย่างเดียวปลอดภัย 100%)"
     };
   } catch (err) {
     return {
@@ -1465,6 +1504,7 @@ if (typeof module !== 'undefined' && module.exports) {
     computePbkdf2HmacSha256Hex,
     pbkdf2HmacSha256Pure,
     generateAdminSessionToken,
+    validateAdminSession,
     validateWriteAuth,
     handleAdminLogin,
     handleAdminLogout,

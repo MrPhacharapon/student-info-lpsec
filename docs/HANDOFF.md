@@ -113,3 +113,18 @@
 - **ผลการตรวจสอบ (Verification Evidence):**
   - Unit Tests: 27/27 Suites PASS (`test_set_importer.js`)
   - Batch 1 Containment Tests: 4/4 Suites PASS (`scratch/test_batch1_containment.js`)
+
+
+---
+
+## ๗. แนวทาง B — แยกสิทธิ์การตั้งค่าหน้าแสดงผล (Read-Only View Config) ออกจากการแก้ไขข้อมูลนักเรียน
+- **มติและคำสั่งจากผู้ใช้ (15 ธันวาคม 2569):** อนุมัติแนวทาง B ให้ Admin เปลี่ยนแผ่นงาน (Sheet Tab) และวันที่ของรายงานผ่านหน้าเว็บได้โดยตรง โดยยังคงล็อกห้ามแก้ไข/เพิ่ม/ลบข้อมูลนักเรียนใน Google Sheets (`ENABLE_WRITES = false`) ไว้ ๑๐๐%
+- **การเปลี่ยนแปลงเชิงโครงสร้าง (`Code.gs`, `app.js`, `index.html`, `test_phase2_sheets.js`):**
+  1. **แยกชั้นการตรวจสิทธิ์ (`Code.gs`):**
+     - `validateAdminSession(request, props)`: ตรวจ HMAC-SHA256 Session Token (TTL 15 นาที + `TOKEN_EPOCH`) สำหรับคำสั่งที่ไม่แตะต้องข้อมูลในชีต (`saveAppConfig`, `adminLogout`)
+     - `validateWriteAuth(request, props)`: บังคับตรวจทั้ง `ENABLE_WRITES === 'true'` และ `validateAdminSession` สำหรับคำสั่งแก้ไขข้อมูลนักเรียน (`createStudent`, `updateStudent`, `deleteStudent`) เท่านั้น
+     - เพิ่มการตรวจสอบว่าแผ่นงาน (`sheetName`) มีอยู่จริงใน `APP_SPREADSHEET_ID` (ซึ่งล็อกแบบ immutable) ก่อนบันทึก `APP_SHEET_NAME`
+  2. **แสดงจำนวนนักเรียนและสถานะแผ่นงานปัจจุบัน (`index.html`, `app.js`):**
+     - แสดงชื่อแผ่นงานที่กำลังอ่าน + จำนวนนักเรียนทั้งหมดที่อ่านได้จากแผ่นงานปัจจุบันในแผง Admin Settings
+     - แสดงแถบเตือนสีเหลืองเมื่อเลือกแผ่นงานใหม่ที่ยังไม่บันทึก และล้างแคช LocalStorage ทันทีเมื่อบันทึกแผ่นงานใหม่สำเร็จ
+- **ข้อสังเกตก่อนขึ้น Production:** ต้องทำทั้ง Merge PR เข้า `main` (Vercel Frontend) และ `clasp push` + `clasp deploy` อัปเดต Google Apps Script Deployment `@5` (`AKfycbxcXbd-XhedWvE9c1b6Syl763fqU1fm6Oq2RXA6epjanZsZ34AM5RW-QIZssH2ZQdwq`) หลังได้รับคำอนุมัติ `ship it` จากผู้ใช้
