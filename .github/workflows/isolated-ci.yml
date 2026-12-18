@@ -1,0 +1,38 @@
+name: Isolated CI baseline (no deploy)
+on:
+  push:
+    branches:
+      - 'ci/health-baseline-no-deploy'
+permissions:
+  contents: read
+concurrency:
+  group: isolated-ci-baseline
+  cancel-in-progress: true
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare public Node 22 image
+        run: docker pull node:22-bookworm-slim
+      - name: Offline syntax checks and synthetic importer tests
+        shell: bash
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/work:ro" -w /work node:22-bookworm-slim sh -ec '
+            for f in app.js config.js set-importer.js serve.js; do
+              if node --check "$f" >/tmp/check.log 2>&1; then echo "$f syntax PASS"; else echo "$f syntax FAIL"; exit 1; fi
+            done
+            if node --check < Code.gs >/tmp/check.log 2>&1; then echo "Apps Script syntax PASS"; else echo "Apps Script syntax FAIL"; exit 1; fi
+          '
+          docker run --rm --network none -i -v "$GITHUB_WORKSPACE:/work:ro" -w /work node:22-bookworm-slim node <<'NODE'
+          const assert = require('node:assert/strict');
+          const mod = require('./set-importer.js');
+          assert.equal(mod.escapeHtml('<tag>&'), '&lt;tag&gt;&amp;');
+          assert.equal(mod.normalizeThaiName('เด็กชาย ตัวอย่าง ทดสอบ'), 'ตัวอย่างทดสอบ');
+          assert.equal(mod.parseDateBE('10/05/2569').formatted, '10/05/2569');
+          assert.equal(mod.parseDateBE(''), null);
+          console.log('4 synthetic importer assertions PASS');
+          NODE
